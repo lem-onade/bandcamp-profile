@@ -1,104 +1,153 @@
-# bandcamp-profile
+# bcsync
 
-## Description 
+Keeps a folder on your computer in sync with the music you bought on Bandcamp.
+Run it once and everything downloads. Run it again and only new purchases are fetched.
+It is one small program: nothing else to install.
 
-Get Bandcamp profile information (owned tracks, wishlist, ...)
+## 1. Download
 
-## Usage
+You type these commands in a terminal (Terminal on macOS and Linux, Command Prompt
+or PowerShell on Windows).
 
-List arguments, example usage
-```bash
-python3 main.py -h
+**macOS** (Intel and Apple):
+
+```sh
+curl -L https://github.com/lem-onade/bandcamp-profile/releases/latest/download/bcsync-macos.tar.gz | tar xz
 ```
 
-Get profile information
-```bash
-username=lmnd
-python3 main.py https://bandcamp.com/$username
+Use this command instead of your browser. bcsync is not registered with Apple (that costs
+a yearly fee), so macOS blocks a copy downloaded with a browser.
+
+**Linux**, most computers:
+
+```sh
+curl -L https://github.com/lem-onade/bandcamp-profile/releases/latest/download/bcsync-linux-x86_64.tar.gz | tar xz
 ```
 
-Download all albums (using jq and [bandcamp-dl](https://github.com/iheanyi/bandcamp-dl))
-```bash
-username=lmnd
-output_dir=bandcamp/
-python3 main.py https://bandcamp.com/$username | jq -r ".items.[].url" | xargs -n1 bandcamp-dl --base-dir=$output_dir
+For a Raspberry Pi or another ARM computer (64-bit), use `bcsync-linux-arm64.tar.gz` instead.
+
+**Windows**: download
+[bcsync-windows-x86_64.zip](https://github.com/lem-onade/bandcamp-profile/releases/latest/download/bcsync-windows-x86_64.zip),
+right-click it and choose **Extract All**. Open the extracted folder, click in the address bar,
+type `cmd` and press Enter. The program is not signed, so Windows may say "Windows protected
+your PC": click **More info**, then **Run anyway**.
+
+In the commands below, type `./bcsync` on macOS and Linux and `.\bcsync` on Windows.
+
+## 2. Log in
+
+```sh
+./bcsync login
 ```
 
-## Sync purchases
+It explains how to copy the `identity` cookie from your browser, where you are already
+logged in to Bandcamp. Paste it and press Enter. Nothing shows while you paste; that is
+on purpose.
 
-`bandcamp-sync` downloads everything you bought on Bandcamp into a folder, in the format and
-layout you choose. Run it again whenever you like: it only fetches purchases it hasn't
-downloaded yet in that format.
+Anyone who has this value can use your Bandcamp account, so don't send it to people.
+bcsync checks it with Bandcamp, keeps it on your computer and never prints it.
 
-### Install
+## 3. Download your music
 
-```bash
-uv run bandcamp-sync --help     # run from this repo
-pipx install .                  # or install it as a command
+```sh
+./bcsync sync
 ```
 
-### Log in with your browser's cookie
+The first time it asks for a folder (press Enter for `Music/Bandcamp`) and a format
+(press Enter for FLAC). Albums go into `Artist/Album/`, single tracks become
+`Artist/Title.flac`.
 
-Bandcamp has no login API, so the tool uses your browser session's `identity` cookie.
+A large library takes hours, because bcsync asks Bandcamp for one thing at a time.
+You can stop it at any moment (Ctrl+C) and start it again; it continues where it was.
 
-1. Log in at <https://bandcamp.com> in your browser.
-2. Open the developer tools: Storage (Firefox) or Application (Chrome) → Cookies →
-   `https://bandcamp.com` → `identity`.
-3. Copy its value into `~/.config/bandcamp-sync/cookie` (either the bare value or
-   `identity=<value>`), and keep the file private:
+To choose without being asked, or to change your mind later:
 
-```bash
-mkdir -p ~/.config/bandcamp-sync
-nano ~/.config/bandcamp-sync/cookie
-chmod 600 ~/.config/bandcamp-sync/cookie
+```sh
+./bcsync sync --dest ~/Music/Bandcamp --format mp3-320
 ```
 
-The cookie is read from `--cookie-file PATH`, then `$BANDCAMP_SYNC_COOKIE_FILE`, then
-`~/.config/bandcamp-sync/cookie`. If it's missing or expired, the command exits with code 2
-and says where it looked; copy a fresh cookie in and run it again.
+Formats: `flac`, `mp3-320`, `mp3-v0`, `aac`, `alac`, `wav`, `aiff`, `ogg`.
+A new format applies to new purchases only.
 
-### Examples
+## 4. Keep it up to date
 
-```bash
-bandcamp-sync                                   # FLAC into ./bandcamp/{artist}/{title}
-bandcamp-sync -n                                # show what would be downloaded, change nothing
-bandcamp-sync -o ~/Music/Bandcamp -f mp3-320    # MP3 320 into your music folder
-bandcamp-sync -t '{artist}/{title} [{format}]'  # your own layout
-bandcamp-sync --limit 5                         # at most 5 new purchases this run
+The easy way: leave it running. It checks every 6 hours, or every so many hours if you
+add a number.
+
+```sh
+./bcsync sync --watch
+./bcsync sync --watch 24
 ```
 
-Albums are unzipped into a folder (cover art included, as Bandcamp ships it); single tracks
-become `<template>.<ext>`, for example `Artist/Title.flac`.
+Or let your computer start it. In both examples, move the program to your home folder
+and run `bcsync sync` by hand once first.
 
-### Flags
+**Linux (cron):** run `crontab -e` and add this line to sync every 6 hours:
 
-| Flag | What it does |
+```
+0 */6 * * * $HOME/bcsync sync >> $HOME/bcsync.log 2>&1
+```
+
+**macOS (launchd):** save this as `~/Library/LaunchAgents/bcsync.plist`, with your user
+name instead of `YOU`, then run `launchctl load ~/Library/LaunchAgents/bcsync.plist`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>bcsync</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/YOU/bcsync</string><string>sync</string></array>
+  <key>StartInterval</key><integer>21600</integer>
+  <key>StandardOutPath</key><string>/Users/YOU/bcsync.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/bcsync.log</string>
+</dict>
+</plist>
+```
+
+## When something goes wrong
+
+`./bcsync status` shows whether your login works, your folder and format, the last sync,
+and every purchase that failed, with the reason.
+
+- **"Your Bandcamp login has expired"**: run `./bcsync login` again and copy a fresh cookie.
+- **"Bandcamp is blocking automated requests"**: wait a while and sync again. Your login is fine.
+- **A purchase failed**: the others still download. It is tried again on later syncs, five
+  times in all. After that, `./bcsync sync --retry-failed` tries again.
+- **Not downloadable**: Bandcamp gives no download for it (for example merch only).
+- **Not enough free disk space**: bcsync always leaves 1 GB free. Make room and sync again.
+
+## Getting deleted music back
+
+bcsync remembers what it downloaded, so music you move, rename or delete is not fetched
+again. To get deleted music back, delete the file `.bcsync/state.json` in your music folder
+(`.bcsync` is a hidden folder) and sync again. Files still in their original place are
+kept as they are; everything else downloads again. Nothing is ever overwritten.
+
+## Where things are kept
+
+| What | Where |
 | --- | --- |
-| `-o, --output DIR` | Where downloads go (default `./bandcamp`). |
-| `-f, --format` | `flac` (default), `mp3-320`, `mp3-v0`, `aac-hi`, `vorbis`, `alac`, `wav` or `aiff-lossless`. |
-| `-t, --template` | Path of each purchase inside the output folder, from `{artist}`, `{title}`, `{type}` (album/track), `{format}` and `{id}`. Default `{artist}/{title}`. Characters that aren't safe in file names are replaced. |
-| `-n, --dry-run` | List what would be downloaded and where, then stop. |
-| `--limit N` | Download at most N new purchases this run. |
-| `--force` | Ignore the sync record and download again. Existing files are still never overwritten. |
-| `--cookie-file PATH` | File holding the `identity` cookie. |
-| `-v, --verbose` | Print the HTTP steps (to stderr; the cookie is never printed). |
+| Your login and choices | `~/.config/bcsync` (Linux), `~/Library/Application Support/bcsync` (macOS), `%APPDATA%\bcsync` (Windows) |
+| What has been downloaded | `.bcsync/state.json` inside your music folder |
 
-### How the sync record works
+Set `BCSYNC_CONFIG_DIR` to keep the login and choices somewhere else.
+To log out, delete the `cookie` file in that folder.
 
-The tool keeps `<output>/.bandcamp-sync.json`, keyed per purchase and format. It's saved after
-each finished purchase, so stopping halfway (Ctrl-C) loses nothing. Purchases that fail aren't
-recorded, so the next run retries them; the command exits 1 if anything failed. A destination
-that already exists is never overwritten: it's marked "skipped: exists" and recorded. Switching
-`--format` downloads everything again in the new format, so point it at another folder or add
-`{format}` to the template.
+## Working on bcsync
 
-Output is one plain line per purchase plus a summary, so it reads well in cron logs.
+`sh deploy/checks.sh` runs formatting, lint and tests. The tests run the real program
+against a fake Bandcamp (`tests/fake/`), which also runs on its own:
 
-### Tests
-
-```bash
-uv run pytest
+```sh
+cargo run --example fake_bandcamp
+BCSYNC_BASE_URL=http://127.0.0.1:8765 BCSYNC_CONFIG_DIR=/tmp/bcsync-try cargo run -- login
 ```
 
-The tests run against a local fake Bandcamp (`tests/fake_bandcamp.py`), never the real site.
-`BANDCAMP_SYNC_BASE_URL` points the tool at another base URL.
+`BCSYNC_BASE_URL` accepts only addresses on this computer.
+
+A release is published by pushing a tag that matches the version in `Cargo.toml`,
+for example `v0.1.0`. Merging publishes nothing.
+
+MIT licensed.
