@@ -35,33 +35,36 @@ struct Page {
 }
 
 fn get(http: &mut Http, url: &Url, body: Option<&Value>) -> Result<Page, Error> {
-    http.request(url, body, |response| {
-        let status = response.status();
-        let mitigated = response.header("cf-mitigated").is_some();
-        let html = response.content_type().contains("html");
-        let mut bytes = Vec::new();
-        response
-            .into_reader()
-            .take(PAGE_LIMIT)
-            .read_to_end(&mut bytes)
-            .map_err(Fail::reading)?;
-        let body = String::from_utf8_lossy(&bytes).into_owned();
-        let challenge = mitigated
-            || (html
-                && [
-                    "captcha",
-                    "Just a moment",
-                    "challenge-platform",
-                    "cf-challenge",
-                    "Client Challenge",
-                ]
-                .iter()
-                .any(|mark| body.contains(mark)));
-        Ok(Page {
-            status,
-            body,
-            challenge,
-        })
+    http.request(url, body, read_page)
+}
+
+/// An answer meant to be read, and whether it is a bot challenge.
+fn read_page(response: ureq::Response) -> Result<Page, Fail> {
+    let status = response.status();
+    let mitigated = response.header("cf-mitigated").is_some();
+    let html = response.content_type().contains("html");
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(PAGE_LIMIT)
+        .read_to_end(&mut bytes)
+        .map_err(Fail::reading)?;
+    let body = String::from_utf8_lossy(&bytes).into_owned();
+    let challenge = mitigated
+        || (html
+            && [
+                "captcha",
+                "Just a moment",
+                "challenge-platform",
+                "cf-challenge",
+                "Client Challenge",
+            ]
+            .iter()
+            .any(|mark| body.contains(mark)));
+    Ok(Page {
+        status,
+        body,
+        challenge,
     })
 }
 
@@ -279,11 +282,14 @@ pub fn fetch(
 ) -> Result<(), Error> {
     http.request(url, None, |response| {
         let stop = |e: Error| Fail::Stop(e);
-        if response.status() != 200 {
-            return Err(stop(Error::Item(format!(
-                "the file server answered HTTP {}",
-                response.status()
-            ))));
+        // Music is never a web page, whatever the status says.
+        if response.status() != 200 || response.content_type().contains("html") {
+            let page = read_page(response)?;
+            return Err(stop(match page.status {
+                _ if page.challenge => Error::Blocked,
+                200 => Error::Item("the file server sent a web page instead of the file".into()),
+                s => Error::Item(format!("the file server answered HTTP {s}")),
+            }));
         }
         let length: Option<u64> = response
             .header("content-length")

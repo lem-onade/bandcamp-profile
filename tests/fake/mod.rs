@@ -36,6 +36,8 @@ pub struct Item {
     pub corrupt: bool,
     /// The file claims to be a petabyte.
     pub huge: bool,
+    /// The file server answers with this status and web page instead.
+    pub file_page: Option<(u16, &'static str)>,
     /// Names inside the zip; two songs and a cover when empty.
     pub entries: Vec<String>,
 }
@@ -371,6 +373,10 @@ fn file(item: &mut Item) -> Reply {
         let mut slow = reply(429, "text/plain", "slow down");
         slow.headers.push("Retry-After: 1".into());
         return slow;
+    }
+    if let Some((status, title)) = item.file_page {
+        let page = format!("<html><title>{title}</title></html>");
+        return reply(status, "text/html; charset=utf-8", page);
     }
     let (mut body, name) = if item.track && item.entries.is_empty() {
         let body = format!("audio of {}", item.title).repeat(100).into_bytes();

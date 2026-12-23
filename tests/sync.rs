@@ -411,6 +411,71 @@ fn expired_and_blocked_say_different_things() {
 }
 
 #[test]
+fn a_challenge_from_the_file_server_stops_the_run_and_counts_no_try() {
+    for status in [200, 403] {
+        let mut first = track(1, "Ann", "Song");
+        first.file_page = Some((status, "Just a moment..."));
+        let env = Env::new(vec![first, track(2, "B", "Next")]);
+        let run = env.sync();
+        assert_eq!(run.code, 1, "{}", run.out);
+        assert!(run.out.contains(BLOCKED), "{}", run.out);
+        assert!(!env.dest().join(".bcsync/state.json").exists());
+        assert!(env.tree().is_empty());
+        assert_eq!(env.server.count("GET /download"), 1);
+    }
+}
+
+#[test]
+fn a_web_page_is_never_saved_as_music() {
+    let mut single = track(1, "Ann", "Song");
+    single.file_page = Some((200, "Sorry"));
+    let env = Env::new(vec![single]);
+    let run = env.sync();
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert!(run.out.contains("sent a web page instead"), "{}", run.out);
+    assert_eq!(env.state()["t1"]["status"], "failed");
+    assert!(env.tree().is_empty());
+
+    env.server.with(|f| f.items[0].file_page = None);
+    assert!(env.sync().out.contains("1 downloaded"));
+}
+
+#[test]
+fn a_single_never_takes_the_album_of_the_same_name() {
+    let env = Env::new(vec![track(2, "Ann", "Home"), item(1, "Ann", "Home")]);
+    env.sync();
+    std::fs::remove_file(env.dest().join("Ann/Home.flac")).unwrap();
+    std::fs::remove_file(env.dest().join(".bcsync/state.json")).unwrap();
+    let run = env.sync();
+    assert!(
+        run.out.contains("1 downloaded, 1 already here"),
+        "{}",
+        run.out
+    );
+    assert_eq!(env.state()["t2"]["path"], "Ann/Home.flac");
+    assert_eq!(env.state()["a1"]["path"], "Ann/Home");
+    assert!(!env.dest().join("Ann/Home [1]").exists());
+}
+
+#[test]
+fn a_link_that_comes_back_gets_new_tries() {
+    let mut bad = item(1, "A", "Bad");
+    bad.corrupt = true;
+    let env = Env::new(vec![bad]);
+    for _ in 0..5 {
+        env.sync();
+    }
+    env.server.with(|f| f.items[0].no_link = true);
+    env.sync();
+    env.server.with(|f| {
+        f.items[0].no_link = false;
+        f.items[0].corrupt = false;
+    });
+    let run = env.sync();
+    assert!(run.out.contains("1 downloaded"), "{}", run.out);
+}
+
+#[test]
 fn watch_ends_when_the_login_expires() {
     let env = Env::new(two());
     env.sync();

@@ -1,6 +1,5 @@
 //! Safe names, unpacking, and finding a place that overwrites nothing.
 
-use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -77,8 +76,13 @@ pub struct Slot {
     pub adopt: bool,
 }
 
+/// The folder an album of this name gets first, in lower case.
+pub fn album_folder(artist: &str, title: &str) -> String {
+    format!("{}/{}", safe_name(artist), safe_name(title)).to_lowercase()
+}
+
 /// `Artist/Title` (a folder) or `Artist/Title.ext`, with `[id]` added when the name is taken.
-/// `claimed` holds recorded paths in lower case.
+/// `taken` says whether a path, in lower case, is another purchase's.
 pub fn slot(
     dest: &Path,
     artist: &str,
@@ -86,7 +90,7 @@ pub fn slot(
     id: &str,
     ext: &str,
     folder: bool,
-    claimed: &HashSet<String>,
+    taken: &dyn Fn(&str) -> bool,
 ) -> Slot {
     let artist = safe_name(artist);
     let title = safe_name(title);
@@ -104,7 +108,7 @@ pub fn slot(
         };
         attempt += 1;
         let path = format!("{artist}/{title}{tag}{suffix}");
-        if claimed.contains(&path.to_lowercase()) {
+        if taken(&path.to_lowercase()) {
             continue;
         }
         let full = dest.join(&path);

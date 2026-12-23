@@ -52,6 +52,12 @@ pub fn run(dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Erro
         .filter(|e| e.status == Status::Done)
         .filter_map(|e| Some(e.path.as_ref()?.to_lowercase()))
         .collect();
+    // A single often shares its album's name: that folder is never the single's.
+    let albums: HashSet<String> = purchases
+        .iter()
+        .filter(|p| !p.track)
+        .map(|p| place::album_folder(&p.artist, &p.title))
+        .collect();
 
     let mut counts = Counts::default();
     let total = purchases.len();
@@ -78,6 +84,8 @@ pub fn run(dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Erro
             if old.is_none_or(|e| e.status != Status::NotDownloadable) {
                 say(&format!("{label}: not downloadable (no download link)"));
                 entry.status = Status::NotDownloadable;
+                // A link that comes back gets a fresh set of tries.
+                entry.attempts = 0;
                 state.items.insert(p.key.clone(), entry);
                 state.save(dest)?;
             }
@@ -92,8 +100,9 @@ pub fn run(dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Erro
             return Ok(());
         }
 
+        let taken = |path: &str| claimed.contains(path) || (p.track && albums.contains(path));
         let found = |folder| {
-            let slot = place::slot(dest, &p.artist, &p.title, &p.id, format.ext, folder, &claimed);
+            let slot = place::slot(dest, &p.artist, &p.title, &p.id, format.ext, folder, &taken);
             slot.adopt.then_some(slot.path)
         };
         // A single track may have arrived as a zip last time, so it can be a folder too.
@@ -101,7 +110,7 @@ pub fn run(dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Erro
         let result = match existing {
             Some(path) => Ok((path, false)),
             None => bandcamp::need_space(dest, GB)
-                .and_then(|()| one(&mut http, dest, &tmp, format, p, url, &number, &claimed)),
+                .and_then(|()| one(&mut http, dest, &tmp, format, p, url, &number, &taken)),
         };
         match result {
             Ok((path, fetched)) => {
@@ -151,7 +160,7 @@ fn one(
     p: &Purchase,
     page: &str,
     number: &str,
-    claimed: &HashSet<String>,
+    taken: &dyn Fn(&str) -> bool,
 ) -> Result<(String, bool), Error> {
     let offered = bandcamp::formats(http, page)?;
     if offered.is_empty() {
@@ -183,9 +192,7 @@ fn one(
         if !zipped && !p.track {
             return Err(Error::Item("the download wasn't a zip file".into()));
         }
-        let slot = place::slot(
-            dest, &p.artist, &p.title, &p.id, format.ext, zipped, claimed,
-        );
+        let slot = place::slot(dest, &p.artist, &p.title, &p.id, format.ext, zipped, taken);
         if slot.adopt {
             return Ok((slot.path, false));
         }
