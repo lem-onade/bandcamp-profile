@@ -36,8 +36,10 @@ pub struct Item {
     pub corrupt: bool,
     /// The file claims to be a petabyte.
     pub huge: bool,
-    /// The file server answers with this status and web page instead.
-    pub file_page: Option<(u16, &'static str)>,
+    /// The file server answers with this status, content type and body instead.
+    pub file_page: Option<(u16, &'static str, &'static str)>,
+    /// statdownload answers with this web page instead.
+    pub stat_page: Option<&'static str>,
     /// Names inside the zip; two songs and a cover when empty.
     pub entries: Vec<String>,
 }
@@ -265,6 +267,9 @@ fn route(fake: &mut Fake, path: &str, query: &str, body: &[u8], logged_in: bool)
         return reply(404, "text/plain", "not found");
     };
     if path.starts_with("/statdownload/") {
+        if let Some(page) = item.stat_page {
+            return reply(200, "text/html; charset=utf-8", page);
+        }
         let result = if item.not_ready > 0 {
             item.not_ready -= 1;
             json!({"result": "err", "errortype": "ExpiredFile"})
@@ -374,9 +379,8 @@ fn file(item: &mut Item) -> Reply {
         slow.headers.push("Retry-After: 1".into());
         return slow;
     }
-    if let Some((status, title)) = item.file_page {
-        let page = format!("<html><title>{title}</title></html>");
-        return reply(status, "text/html; charset=utf-8", page);
+    if let Some((status, kind, body)) = item.file_page {
+        return reply(status, kind, body);
     }
     let (mut body, name) = if item.track && item.entries.is_empty() {
         let body = format!("audio of {}", item.title).repeat(100).into_bytes();

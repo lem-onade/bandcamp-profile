@@ -101,16 +101,13 @@ pub fn run(dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Erro
         }
 
         let taken = |path: &str| claimed.contains(path) || (p.track && albums.contains(path));
-        let found = |folder| {
-            let slot = place::slot(dest, &p.artist, &p.title, &p.id, format.ext, folder, &taken);
-            slot.adopt.then_some(slot.path)
-        };
-        // A single track may have arrived as a zip last time, so it can be a folder too.
-        let existing = found(!p.track).or_else(|| if p.track { found(true) } else { None });
-        let result = match existing {
-            Some(path) => Ok((path, false)),
-            None => bandcamp::need_space(dest, GB)
-                .and_then(|()| one(&mut http, dest, &tmp, format, p, url, &number, &taken)),
+        // For a single only its own file counts here: a folder of that name may be any album.
+        let slot = place::slot(dest, &p.artist, &p.title, &p.id, format.ext, !p.track, &taken);
+        let result = if slot.adopt {
+            Ok((slot.path, false))
+        } else {
+            bandcamp::need_space(dest, GB)
+                .and_then(|()| one(&mut http, dest, &tmp, format, p, url, &number, &taken))
         };
         match result {
             Ok((path, fetched)) => {

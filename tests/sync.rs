@@ -410,11 +410,28 @@ fn expired_and_blocked_say_different_things() {
     assert!(env.run(&["status"]).out.contains("Format:      flac"));
 }
 
+/// With JSON of its own, as the real ones have.
+const CHALLENGE: &str =
+    r#"<html><title>Just a moment...</title><script>var c = {"rayId":"1"}</script></html>"#;
+
+#[test]
+fn a_challenge_while_preparing_stops_the_run_and_counts_no_try() {
+    let mut first = track(1, "Ann", "Song");
+    first.stat_page = Some(CHALLENGE);
+    let env = Env::new(vec![first, track(2, "B", "Next")]);
+    let run = env.sync();
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert!(run.out.contains(BLOCKED), "{}", run.out);
+    assert!(!env.dest().join(".bcsync/state.json").exists());
+    assert_eq!(env.server.count("GET /statdownload"), 1);
+    assert_eq!(env.server.count("GET /download"), 1);
+}
+
 #[test]
 fn a_challenge_from_the_file_server_stops_the_run_and_counts_no_try() {
     for status in [200, 403] {
         let mut first = track(1, "Ann", "Song");
-        first.file_page = Some((status, "Just a moment..."));
+        first.file_page = Some((status, "text/html", CHALLENGE));
         let env = Env::new(vec![first, track(2, "B", "Next")]);
         let run = env.sync();
         assert_eq!(run.code, 1, "{}", run.out);
@@ -426,18 +443,50 @@ fn a_challenge_from_the_file_server_stops_the_run_and_counts_no_try() {
 }
 
 #[test]
-fn a_web_page_is_never_saved_as_music() {
-    let mut single = track(1, "Ann", "Song");
-    single.file_page = Some((200, "Sorry"));
-    let env = Env::new(vec![single]);
-    let run = env.sync();
-    assert_eq!(run.code, 1, "{}", run.out);
-    assert!(run.out.contains("sent a web page instead"), "{}", run.out);
-    assert_eq!(env.state()["t1"]["status"], "failed");
-    assert!(env.tree().is_empty());
+fn an_answer_that_is_not_music_is_never_saved() {
+    for (kind, body, why) in [
+        (
+            "text/html; charset=utf-8",
+            "<html>Sorry</html>",
+            "sent a message instead",
+        ),
+        (
+            "application/json",
+            r#"{"error":"expired"}"#,
+            "sent a message instead",
+        ),
+        ("Text/Plain", "expired", "sent a message instead"),
+        ("application/octet-stream", "", "sent an empty file"),
+        ("audio/flac", "", "sent an empty file"),
+    ] {
+        let mut single = track(1, "Ann", "Song");
+        single.file_page = Some((200, kind, body));
+        let env = Env::new(vec![single]);
+        let run = env.sync();
+        assert_eq!(run.code, 1, "{kind}: {}", run.out);
+        assert!(run.out.contains(why), "{kind}: {}", run.out);
+        assert_eq!(env.state()["t1"]["status"], "failed");
+        assert!(env.tree().is_empty());
 
-    env.server.with(|f| f.items[0].file_page = None);
-    assert!(env.sync().out.contains("1 downloaded"));
+        env.server.with(|f| f.items[0].file_page = None);
+        assert!(env.sync().out.contains("1 downloaded"));
+    }
+}
+
+#[test]
+fn a_single_is_not_an_album_folder_from_elsewhere() {
+    let env = Env::new(vec![track(2, "Ann", "Home")]);
+    let ripped = env.dest().join("Ann/Home/01 x.flac");
+    std::fs::create_dir_all(ripped.parent().unwrap()).unwrap();
+    std::fs::write(&ripped, "from a CD").unwrap();
+    let run = env.sync();
+    assert!(
+        run.out.contains("downloaded to Ann/Home.flac"),
+        "{}",
+        run.out
+    );
+    assert_eq!(env.tree(), ["Ann/Home.flac", "Ann/Home/01 x.flac"]);
+    assert_eq!(std::fs::read_to_string(&ripped).unwrap(), "from a CD");
 }
 
 #[test]

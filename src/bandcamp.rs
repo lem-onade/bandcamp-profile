@@ -255,7 +255,8 @@ pub fn prepare(http: &mut Http, download_url: &str) -> Result<Url, Error> {
             .append_pair(".rand", &millis.to_string())
             .append_pair(".vrs", "1");
         let page = get(http, &stat, None)?;
-        if page.status != 200 {
+        // A challenge page can hold JSON of its own, so this comes before looking for any.
+        if page.status != 200 || page.challenge {
             return Err(refused(http, &page, "Bandcamp wouldn't prepare the file"));
         }
         let answer = first_object(&page.body).ok_or(Error::Blocked)?;
@@ -282,12 +283,15 @@ pub fn fetch(
 ) -> Result<(), Error> {
     http.request(url, None, |response| {
         let stop = |e: Error| Fail::Stop(e);
-        // Music is never a web page, whatever the status says.
-        if response.status() != 200 || response.content_type().contains("html") {
+        // Music is never text, whatever the status says. No type at all is let through.
+        let kind = response.header("content-type").unwrap_or("");
+        let kind = kind.trim().to_ascii_lowercase();
+        let text = kind.starts_with("text/") || ["html", "json"].iter().any(|t| kind.contains(t));
+        if response.status() != 200 || text {
             let page = read_page(response)?;
             return Err(stop(match page.status {
                 _ if page.challenge => Error::Blocked,
-                200 => Error::Item("the file server sent a web page instead of the file".into()),
+                200 => Error::Item("the file server sent a message instead of the file".into()),
                 s => Error::Item(format!("the file server answered HTTP {s}")),
             }));
         }
@@ -315,6 +319,10 @@ pub fn fetch(
         }
         if length.is_some_and(|n| n != done) {
             return Err(Fail::Broken);
+        }
+        if done == 0 {
+            let why = "the file server sent an empty file";
+            return Err(stop(Error::Item(why.into())));
         }
         crate::store::sync_file(&file).map_err(|e| stop(e.into()))
     })
