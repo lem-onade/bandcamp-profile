@@ -549,7 +549,16 @@ fn a_broken_purchase_does_not_stop_the_others() {
     other.formats = vec!["mp3-320".into(), "aac-hi".into()];
     let mut nothing = item(4, "D", "Nothing");
     nothing.formats.clear();
-    let env = Env::new(vec![short, corrupt, other, nothing, track(5, "E", "Fine")]);
+    let mut empty = item(6, "F", "Empty");
+    empty.entries = vec!["folder/".into()];
+    let env = Env::new(vec![
+        short,
+        corrupt,
+        other,
+        nothing,
+        track(5, "E", "Fine"),
+        empty,
+    ]);
     let run = env.sync();
     assert_eq!(run.code, 1);
     for line in [
@@ -557,7 +566,8 @@ fn a_broken_purchase_does_not_stop_the_others() {
         "B - Corrupt: failed: the zip file is broken",
         "C - Only mp3: failed: not offered as FLAC (available: aac, mp3-320)",
         "D - Nothing: failed: Bandcamp offers no downloads for this one",
-        "1 downloaded, 0 already here, 4 failed",
+        "F - Empty: failed: the zip file is empty",
+        "1 downloaded, 0 already here, 5 failed",
     ] {
         assert!(run.out.contains(line), "{line}\n{}", run.out);
     }

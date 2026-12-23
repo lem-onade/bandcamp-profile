@@ -196,10 +196,14 @@ fn link(base: &Url, text: &str) -> Result<Url, Error> {
 }
 
 fn blob(html: &str) -> Option<Value> {
-    let tag = html
-        .split('<')
-        .find(|tag| tag.contains("id=\"pagedata\""))?;
-    let value = tag.split_once("data-blob=\"")?.1.split_once('"')?.0;
+    const ATTRIBUTE: &str = "data-blob=\"";
+    // Titles inside the blob may hold `<`, so look around the id rather than splitting tags.
+    let at = html.find("id=\"pagedata\"")?;
+    let start = match html[at..].find(ATTRIBUTE) {
+        Some(i) if !html[at..at + i].contains('>') => at + i,
+        _ => html[..at].rfind(ATTRIBUTE)?,
+    };
+    let value = html[start + ATTRIBUTE.len()..].split_once('"')?.0;
     serde_json::from_str(&html_escape::decode_html_entities(value)).ok()
 }
 
@@ -332,6 +336,12 @@ mod tests {
         );
         assert_eq!(blob(&page).unwrap()["digital_items"][0]["type"], "album");
         assert!(blob("<html></html>").is_none());
+        for page in [
+            r#"<div id="pagedata" data-blob="{&quot;t&quot;:&quot;<3>&quot;}"></div>"#,
+            r#"<div data-blob="{&quot;t&quot;:&quot;<3>&quot;}" id="pagedata"></div>"#,
+        ] {
+            assert_eq!(blob(page).unwrap()["t"], "<3>");
+        }
     }
 
     #[test]

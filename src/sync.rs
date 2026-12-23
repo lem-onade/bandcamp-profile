@@ -56,7 +56,8 @@ pub fn run(dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Erro
     let mut counts = Counts::default();
     let total = purchases.len();
     let outcome = purchases.iter().enumerate().try_for_each(|(index, p)| {
-        let label = format!("[{}/{total}] {} - {}", index + 1, p.artist, p.title);
+        let number = format!("[{}/{total}]", index + 1);
+        let label = format!("{number} {} - {}", p.artist, p.title);
         let old = state.items.get(&p.key);
         if old.is_some_and(|e| e.status == Status::Done) {
             counts.here += 1;
@@ -100,7 +101,7 @@ pub fn run(dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Erro
         let result = match existing {
             Some(path) => Ok((path, false)),
             None => bandcamp::need_space(dest, GB)
-                .and_then(|()| one(&mut http, dest, &tmp, format, p, url, &label, &claimed)),
+                .and_then(|()| one(&mut http, dest, &tmp, format, p, url, &number, &claimed)),
         };
         match result {
             Ok((path, fetched)) => {
@@ -149,7 +150,7 @@ fn one(
     format: &Format,
     p: &Purchase,
     page: &str,
-    label: &str,
+    number: &str,
     claimed: &HashSet<String>,
 ) -> Result<(String, bool), Error> {
     let offered = bandcamp::formats(http, page)?;
@@ -166,27 +167,16 @@ fn one(
             names.join(", ")
         )));
     };
+    let mut progress = Progress::new(number);
+    progress.show("waiting for Bandcamp to prepare the file");
     let url = bandcamp::prepare(http, link)?;
     let part = tmp.join("download");
     let unpacked = tmp.join("unpacked");
     let result = (|| {
-        let terminal = std::io::stdout().is_terminal();
-        let mut shown = u64::MAX;
         bandcamp::fetch(http, &url, &part, !p.track, &mut |done, total| {
-            if !terminal {
-                return;
-            }
-            let step = total.map_or(done >> 20, |t| done * 100 / t.max(1));
-            if step != shown {
-                shown = step;
-                let size = total.map_or(String::new(), |t| format!(" of {} MB", t >> 20));
-                print!("\r{label}: {} MB{size}   ", done >> 20);
-                let _ = std::io::stdout().flush();
-            }
+            let size = total.map_or(String::new(), |t| format!(" of {} MB", t >> 20));
+            progress.show(&format!("downloading {} MB{size}", done >> 20));
         })?;
-        if terminal {
-            print!("\r\x1b[K");
-        }
         let mut magic = [0; 4];
         let zipped = std::io::Read::read_exact(&mut fs::File::open(&part)?, &mut magic).is_ok()
             && &magic == b"PK\x03\x04";
@@ -217,4 +207,40 @@ fn one(
     let _ = fs::remove_file(&part);
     let _ = fs::remove_dir_all(&unpacked);
     result
+}
+
+/// One line that rewrites itself, only in a terminal. Kept short so it never wraps,
+/// and cleared when dropped.
+struct Progress<'a> {
+    number: &'a str,
+    terminal: bool,
+    shown: String,
+}
+
+impl<'a> Progress<'a> {
+    fn new(number: &'a str) -> Self {
+        Progress {
+            number,
+            terminal: std::io::stdout().is_terminal(),
+            shown: String::new(),
+        }
+    }
+
+    fn show(&mut self, text: &str) {
+        let line = format!("{} {text}", self.number);
+        if self.terminal && line != self.shown {
+            print!("\r{line:<width$}", width = self.shown.len());
+            let _ = std::io::stdout().flush();
+            self.shown = line;
+        }
+    }
+}
+
+impl Drop for Progress<'_> {
+    fn drop(&mut self) {
+        if !self.shown.is_empty() {
+            print!("\r{:width$}\r", "", width = self.shown.len());
+            let _ = std::io::stdout().flush();
+        }
+    }
 }

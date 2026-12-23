@@ -122,6 +122,7 @@ pub fn unzip(archive: &Path, into: &Path) -> Result<(), Error> {
     let bad = |e: zip::result::ZipError| Error::Item(format!("the zip file is broken ({e})"));
     let mut zip = zip::ZipArchive::new(File::open(archive)?).map_err(bad)?;
     fs::create_dir_all(into)?;
+    let mut written = 0;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(bad)?;
         if entry.is_dir() {
@@ -157,6 +158,10 @@ pub fn unzip(archive: &Path, into: &Path) -> Result<(), Error> {
             _ => e.into(),
         })?;
         crate::store::sync_file(&out)?;
+        written += 1;
+    }
+    if written == 0 {
+        return Err(Error::Item("the zip file is empty".into()));
     }
     Ok(())
 }

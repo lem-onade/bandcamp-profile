@@ -229,7 +229,7 @@ impl Http {
                 }
                 Err(Some(Fail::Stalled)) => {
                     self.pacer.slow_down();
-                    Error::Item("the download stopped arriving".into())
+                    Error::Item("Bandcamp stopped sending partway".into())
                 }
                 Err(Some(Fail::Broken)) => Error::Item("the connection broke off".into()),
             };
