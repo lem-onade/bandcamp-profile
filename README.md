@@ -9,11 +9,14 @@ It is one small program: nothing else to install.
 You type these commands in a terminal (Terminal on macOS and Linux, Command Prompt
 or PowerShell on Windows).
 
-**macOS** (Intel and Apple). This way of downloading avoids the "unidentified developer" warning:
+**macOS** (Intel and Apple):
 
 ```sh
 curl -L https://github.com/lem-onade/bandcamp-profile/releases/latest/download/bcsync-macos.tar.gz | tar xz
 ```
+
+Use this command instead of your browser. bcsync is not registered with Apple (that costs
+a yearly fee), so macOS blocks a copy downloaded with a browser.
 
 **Linux**, most computers:
 
