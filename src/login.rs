@@ -280,7 +280,7 @@ impl Login {
         self.set_in_file(false)?;
         entry.map_err(|_| {
             Error::Fatal(
-                "Deleted any login file, but the password store is locked or unavailable: its entry may remain. Unlock it and run `bcsync logout` again."
+                "Deleted any login file, but the password store is locked or unavailable: its entry may remain. If this computer has one, unlock it and run `bcsync logout` again."
                     .into(),
             )
         })
