@@ -14,6 +14,18 @@ use serde_json::Value;
 struct Env {
     server: Server,
     dir: tempfile::TempDir,
+    store: Store,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Store {
+    /// A file standing in for the password store, so nothing real is touched.
+    Pretend,
+    /// The real code with no store to reach (Linux).
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+    Missing,
+    /// The real store: only `deploy/keychain-check.sh` may ask for it.
+    Real,
 }
 
 struct Run {
@@ -24,13 +36,30 @@ struct Run {
 impl Env {
     /// Logged in, against a fake with these purchases.
     fn new(items: Vec<Item>) -> Env {
-        let env = Env {
-            server: serve(items, 0),
-            dir: tempfile::tempdir().unwrap(),
-        };
+        let env = Env::logged_out(items, Store::Pretend);
         let login = env.login(COOKIE);
         assert_eq!(login.code, 0, "{}", login.out);
         env
+    }
+
+    fn logged_out(items: Vec<Item>, store: Store) -> Env {
+        Env {
+            server: serve(items, 0),
+            dir: tempfile::tempdir().unwrap(),
+            store,
+        }
+    }
+
+    fn vault(&self) -> PathBuf {
+        self.dir.path().join("vault")
+    }
+
+    /// The login file an older version left.
+    fn old_login(&self) -> PathBuf {
+        std::fs::create_dir_all(self.config()).unwrap();
+        let cookie = self.config().join("cookie");
+        std::fs::write(&cookie, COOKIE).unwrap();
+        cookie
     }
 
     fn config(&self) -> PathBuf {
@@ -50,6 +79,12 @@ impl Env {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if self.store != Store::Real {
+            command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus");
+        }
+        if self.store == Store::Pretend {
+            command.env("BCSYNC_TEST_STORE", self.vault());
+        }
         command
     }
 
@@ -58,7 +93,8 @@ impl Env {
     }
 
     fn login(&self, cookie: &str) -> Run {
-        finish(self.command(&["login"]).spawn().unwrap(), cookie)
+        let command = self.command(&["login", "--plain-file"]).spawn();
+        finish(command.unwrap(), cookie)
     }
 
     fn sync_args(&self) -> Vec<String> {
@@ -592,10 +628,7 @@ fn login_saves_only_what_bandcamp_accepts() {
 
 #[test]
 fn not_logged_in_or_no_choice_without_a_terminal() {
-    let env = Env {
-        server: serve(two(), 0),
-        dir: tempfile::tempdir().unwrap(),
-    };
+    let env = Env::logged_out(two(), Store::Pretend);
     let run = env.sync();
     assert_eq!(run.code, 2);
     assert!(run.out.contains("bcsync login"));
@@ -905,4 +938,150 @@ fn a_record_it_cannot_read_is_never_replaced() {
         assert!(run.out.contains(message), "{}", run.out);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
+}
+
+fn assert_no_cookie_in(folder: &Path) {
+    for file in files(folder) {
+        let bytes = std::fs::read(folder.join(&file)).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("madeUPcookie"),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn login_goes_to_the_password_store_and_logout_removes_it() {
+    let env = Env::logged_out(two(), Store::Pretend);
+    let login = finish(env.command(&["login"]).spawn().unwrap(), COOKIE);
+    assert_eq!(login.code, 0, "{}", login.out);
+    assert!(
+        login.out.contains("saved in the test password store"),
+        "{}",
+        login.out
+    );
+    assert_no_cookie_in(&env.config());
+    assert_eq!(env.sync().code, 0);
+    let status = env.run(&["status"]);
+    assert!(
+        status.out.contains("Kept in:     the test password store"),
+        "{}",
+        status.out
+    );
+
+    for _ in 0..2 {
+        let out = env.run(&["logout"]);
+        assert_eq!(out.code, 0, "{}", out.out);
+        assert!(out.out.contains("did not log your browser out"));
+    }
+    assert!(!env.vault().exists());
+    let after = env.sync();
+    assert_eq!(after.code, 2);
+    assert!(after.out.contains("Not logged in yet"), "{}", after.out);
+    // The folder, format and record stay.
+    let status = env.run(&["status"]);
+    assert!(status.out.contains("Format:      flac"), "{}", status.out);
+    assert!(status.out.contains("Downloaded:  2"), "{}", status.out);
+    assert!(!status.out.contains("Kept in:"), "{}", status.out);
+}
+
+#[test]
+fn an_old_login_file_moves_on_the_next_run() {
+    let env = Env::logged_out(two(), Store::Pretend);
+    let cookie = env.old_login();
+    let first = env.sync();
+    assert_eq!(first.code, 0, "{}", first.out);
+    assert!(
+        first.out.contains("Your login moved from a readable file"),
+        "{}",
+        first.out
+    );
+    assert!(!cookie.exists());
+    assert_no_cookie_in(&env.config());
+    assert!(!env.sync().out.contains("moved"));
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn without_a_password_store() {
+    let env = Env::logged_out(two(), Store::Missing);
+    let login = finish(env.command(&["login"]).spawn().unwrap(), COOKIE);
+    assert_eq!(login.code, 1, "{}", login.out);
+    assert!(login.out.contains("--plain-file"), "{}", login.out);
+    assert!(!login.out.contains("Paste"), "asked anyway: {}", login.out);
+    assert!(files(&env.config()).is_empty());
+    // Locked or missing is never "logged out".
+    let sync = env.sync();
+    assert_eq!(sync.code, 1, "{}", sync.out);
+    assert!(sync.out.contains("locked or unavailable"), "{}", sync.out);
+
+    let cookie = env.old_login();
+    for _ in 0..2 {
+        let run = env.sync();
+        assert_eq!(run.code, 0, "{}", run.out);
+        assert!(
+            run.out.contains("warning: your login is still"),
+            "{}",
+            run.out
+        );
+        assert!(run.out.contains("--plain-file"));
+        assert!(cookie.exists());
+    }
+
+    let logout = env.run(&["logout"]);
+    assert_eq!(logout.code, 1, "{}", logout.out);
+    assert!(logout.out.contains("may remain"), "{}", logout.out);
+    assert!(!cookie.exists());
+    let status = env.run(&["status"]);
+    assert_eq!(status.code, 1, "{}", status.out);
+    assert!(status.out.contains("Format:      flac"), "{}", status.out);
+
+    assert_eq!(env.login(COOKIE).code, 0);
+    let sync = env.sync();
+    assert_eq!(sync.code, 0, "{}", sync.out);
+    assert!(!sync.out.contains("warning"), "{}", sync.out);
+}
+
+/// Logs out however the test ends, so no entry is left behind.
+struct LogOut<'a>(&'a Env);
+
+impl Drop for LogOut<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.command(&["logout"]).output();
+    }
+}
+
+#[test]
+#[ignore = "uses the real password store: sh deploy/keychain-check.sh"]
+fn real_store_keeps_moves_and_forgets_the_login() {
+    assert_eq!(
+        std::env::var("BCSYNC_REAL_STORE").as_deref(),
+        Ok("1"),
+        "run `sh deploy/keychain-check.sh`, which keeps your own keyring out of it"
+    );
+    let env = Env::logged_out(two(), Store::Real);
+    let _cleanup = LogOut(&env);
+    let login = finish(env.command(&["login"]).spawn().unwrap(), COOKIE);
+    assert_eq!(login.code, 0, "{}", login.out);
+    assert_no_cookie_in(&env.config());
+    let sync = env.sync();
+    assert_eq!(sync.code, 0, "{}", sync.out);
+    let status = env.run(&["status"]);
+    assert_eq!(status.code, 0, "{}", status.out);
+    assert!(status.out.contains("Kept in:     "), "{}", status.out);
+    assert!(!status.out.contains("the file"), "{}", status.out);
+
+    assert_eq!(env.run(&["logout"]).code, 0);
+    let cookie = env.old_login();
+    let moved = env.sync();
+    assert_eq!(moved.code, 0, "{}", moved.out);
+    assert!(moved.out.contains("Your login moved"), "{}", moved.out);
+    assert!(!cookie.exists());
+    assert_eq!(env.sync().code, 0);
+
+    let out = env.run(&["logout"]);
+    assert_eq!(out.code, 0, "{}", out.out);
+    let gone = env.sync();
+    assert_eq!(gone.code, 2, "{}", gone.out);
+    assert!(gone.out.contains("Not logged in yet"), "{}", gone.out);
 }

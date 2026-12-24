@@ -19,6 +19,11 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
       - run: sh deploy/checks.sh
         shell: bash
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gnome-keyring dbus
+      # The real password store of each system.
+      - run: sh deploy/keychain-check.sh
+        shell: bash
 
   binaries:
     strategy:

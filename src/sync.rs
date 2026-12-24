@@ -22,8 +22,8 @@ struct Counts {
 }
 
 /// Returns how many purchases are failing.
-pub fn run(dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Error> {
-    let mut http = Http::new(store::load_cookie()?)?;
+pub fn run(cookie: String, dest: &Path, format: &Format, retry_failed: bool) -> Result<u32, Error> {
+    let mut http = Http::new(cookie)?;
     fs::create_dir_all(dest)
         .map_err(|e| Error::Fatal(format!("Can't create {}: {e}", dest.display())))?;
     let _lock = store::lock(dest)?;

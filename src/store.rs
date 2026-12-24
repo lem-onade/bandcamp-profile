@@ -1,4 +1,4 @@
-//! What bcsync keeps: the login and choices in the config folder, the record in the destination.
+//! What bcsync keeps: the choices in the config folder, the record in the destination.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
@@ -62,21 +62,21 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn config_dir() -> Result<PathBuf, Error> {
+pub fn config_dir() -> Result<PathBuf, Error> {
     std::env::var_os("BCSYNC_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| dirs::config_dir().map(|d| d.join("bcsync")))
         .ok_or_else(|| Error::Fatal("No config folder found; set BCSYNC_CONFIG_DIR.".into()))
 }
 
-fn save_config_file(name: &str, bytes: &[u8]) -> Result<(), Error> {
-    let dir = config_dir()?;
+/// Write a file only this user can read, making the folder if need be.
+pub fn save_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
-        .create(&dir)
+        .create(dir)
         .and_then(|()| write_atomic(&dir.join(name), bytes, true))
         .map_err(|e| Error::Fatal(format!("Can't save to {}: {e}", dir.display())))
 }
@@ -92,26 +92,22 @@ pub fn clean_cookie(text: &str) -> Option<String> {
         .then(|| value.to_string())
 }
 
-pub fn load_cookie() -> Result<String, Error> {
-    fs::read_to_string(config_dir()?.join("cookie"))
-        .ok()
-        .and_then(|text| clean_cookie(&text))
-        .ok_or_else(|| Error::Usage("Not logged in yet. Run `bcsync login` first.".into()))
-}
-
-pub fn save_cookie(value: &str) -> Result<(), Error> {
-    save_config_file("cookie", value.as_bytes())
-}
-
 #[derive(Default, Serialize, Deserialize)]
 pub struct Config {
     pub dest: Option<PathBuf>,
     pub format: Option<String>,
+    /// The person chose `login --plain-file`.
+    #[serde(default)]
+    pub login_in_file: bool,
 }
 
 impl Config {
     pub fn load() -> Result<Config, Error> {
-        let path = config_dir()?.join("config.json");
+        Config::load_from(&config_dir()?)
+    }
+
+    pub fn load_from(dir: &Path) -> Result<Config, Error> {
+        let path = dir.join("config.json");
         match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
                 Error::Fatal(format!(
@@ -125,8 +121,12 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), Error> {
+        self.save_to(&config_dir()?)
+    }
+
+    pub fn save_to(&self, dir: &Path) -> Result<(), Error> {
         let bytes = serde_json::to_vec_pretty(self).expect("config is plain data");
-        save_config_file("config.json", &bytes)
+        save_private(dir, "config.json", &bytes)
     }
 }
 

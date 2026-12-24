@@ -18,6 +18,8 @@ pub enum Error {
     Blocked,
     Offline,
     DiskFull,
+    /// The password store is locked or unavailable.
+    Store,
     Item(String),
     /// Missing login or a missing choice.
     Usage(String),
@@ -46,6 +48,9 @@ impl std::fmt::Display for Error {
             Error::Offline => f.write_str("Can't reach Bandcamp. Check your internet connection."),
             Error::DiskFull => f.write_str(
                 "Not enough free disk space (bcsync keeps 1 GB free). Make room and sync again.",
+            ),
+            Error::Store => f.write_str(
+                "Your computer's password store is locked or unavailable. Unlock it (on Linux, log in to the desktop) and try again.",
             ),
             Error::Item(m) | Error::Usage(m) | Error::Fatal(m) => f.write_str(m),
         }
