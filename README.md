@@ -45,7 +45,23 @@ logged in to Bandcamp. Paste it and press Enter. Nothing shows while you paste; 
 on purpose.
 
 Anyone who has this value can use your Bandcamp account, so don't send it to people.
-bcsync checks it with Bandcamp, keeps it on your computer and never prints it.
+bcsync checks it with Bandcamp, saves it in your computer's password store (macOS Keychain,
+Windows Credential Manager, or GNOME Keyring, KWallet and the like on Linux) and never prints
+it. A password store protects copies of your files and backups. It does not protect you from
+harmful software already running as you.
+
+A login saved by an older bcsync, as a readable file, moves to the password store by itself
+the next time you run it.
+
+On macOS you may be asked for permission again after bcsync is updated, because the program
+is not signed by a registered developer: choose **Always Allow**.
+
+**No password store?** On a computer without one, such as a Raspberry Pi with no screen, run
+`./bcsync login --plain-file`. The login is then kept in a file that only your user account
+can open. Anyone who can read your files or backups can use it.
+
+**Log out** with `./bcsync logout`. It removes bcsync's copy of your login and keeps your
+folder, format and music. Your browser stays logged in.
 
 ## 3. Download your music
 
@@ -82,7 +98,8 @@ add a number.
 Or let your computer start it. In both examples, move the program to your home folder
 and run `bcsync sync` by hand once first.
 
-**Linux (cron):** run `crontab -e` and add this line to sync every 6 hours:
+**Linux (cron):** cron can only read your login while the password store is unlocked, which
+normally means you are logged in to the desktop (or you used `login --plain-file`). Run `crontab -e` and add this line to sync every 6 hours:
 
 ```
 0 */6 * * * $HOME/bcsync sync >> $HOME/bcsync.log 2>&1
@@ -112,6 +129,8 @@ name instead of `YOU`, then run `launchctl load ~/Library/LaunchAgents/bcsync.pl
 and every purchase that failed, with the reason.
 
 - **"Your Bandcamp login has expired"**: run `./bcsync login` again and copy a fresh cookie.
+- **"Your computer's password store is locked or unavailable"**: unlock it (on Linux, log in
+  to the desktop) and try again.
 - **"Bandcamp is blocking automated requests"**: wait a while and sync again. Your login is fine.
 - **A purchase failed**: the others still download. It is tried again on later syncs, five
   times in all. After that, `./bcsync sync --retry-failed` tries again.
@@ -129,20 +148,22 @@ kept as they are; everything else downloads again. Nothing is ever overwritten.
 
 | What | Where |
 | --- | --- |
-| Your login and choices | `~/.config/bcsync` (Linux), `~/Library/Application Support/bcsync` (macOS), `%APPDATA%\bcsync` (Windows) |
+| Your login | your computer's password store, under the name `bcsync`; with `--plain-file`, the file `cookie` in the folder below |
+| Your choices | `~/.config/bcsync` (Linux), `~/Library/Application Support/bcsync` (macOS), `%APPDATA%\bcsync` (Windows) |
 | What has been downloaded | `.bcsync/state.json` inside your music folder |
 
-Set `BCSYNC_CONFIG_DIR` to keep the login and choices somewhere else.
-To log out, delete the `cookie` file in that folder.
+Set `BCSYNC_CONFIG_DIR` to keep the choices somewhere else. Each such folder has its own login.
 
 ## Working on bcsync
 
 `sh deploy/checks.sh` runs formatting, lint and tests. The tests run the real program
-against a fake Bandcamp (`tests/fake/`), which also runs on its own:
+against a fake Bandcamp (`tests/fake/`) and never touch your password store.
+`sh deploy/keychain-check.sh` tests the real one; on Linux it uses a throwaway keyring.
+The fake also runs on its own:
 
 ```sh
 cargo run --example fake_bandcamp
-BCSYNC_BASE_URL=http://127.0.0.1:8765 BCSYNC_CONFIG_DIR=/tmp/bcsync-try cargo run -- login
+BCSYNC_BASE_URL=http://127.0.0.1:8765 BCSYNC_CONFIG_DIR=/tmp/bcsync-try cargo run -- login --plain-file
 ```
 
 `BCSYNC_BASE_URL` accepts only addresses on this computer.

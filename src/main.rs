@@ -1,6 +1,7 @@
 //! bcsync: keep a folder in sync with your Bandcamp purchases.
 
 mod bandcamp;
+mod login;
 mod net;
 mod place;
 mod store;
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use login::Login;
 use net::{Clock, Error, Http, SystemClock};
 use store::Status;
 
@@ -67,6 +69,8 @@ pub fn say(line: &str) {
 const HELP: &str = "bcsync keeps a folder in sync with your Bandcamp purchases.
 
   bcsync login              save your Bandcamp login (asks for your browser cookie)
+  bcsync login --plain-file keep it in a readable file, without a password store
+  bcsync logout             remove bcsync's saved copy of your login
   bcsync sync [options]     download what you don't have yet
   bcsync status             login, folder, format, last sync and failures
 
@@ -94,7 +98,8 @@ Keep it to yourself: whoever has this value can use your Bandcamp account.
 enum Command {
     Help,
     Version,
-    Login,
+    Login { plain_file: bool },
+    Logout,
     Status,
     Sync(SyncArgs),
 }
@@ -121,10 +126,12 @@ fn parse(args: &[String]) -> Result<Command, Error> {
     match first {
         "help" => Ok(Command::Help),
         "--version" | "-V" => Ok(Command::Version),
-        "login" if rest.is_empty() => Ok(Command::Login),
+        "login" if rest.is_empty() => Ok(Command::Login { plain_file: false }),
+        "login" if rest == ["--plain-file"] => Ok(Command::Login { plain_file: true }),
         "login" => Err(usage(
-            "`login` takes nothing after it: it asks for the cookie, so it stays out of your shell history.",
+            "`login` takes only --plain-file: it asks for the cookie, so it stays out of your shell history.",
         )),
+        "logout" if rest.is_empty() => Ok(Command::Logout),
         "status" if rest.is_empty() => Ok(Command::Status),
         "sync" => {
             let mut sync = SyncArgs::default();
@@ -188,7 +195,8 @@ fn main() -> ExitCode {
             say(concat!("bcsync ", env!("CARGO_PKG_VERSION")));
             Ok(0)
         }
-        Command::Login => login(),
+        Command::Login { plain_file } => login(plain_file),
+        Command::Logout => logout(),
         Command::Status => status(),
         Command::Sync(args) => run_sync(args),
     });
@@ -205,7 +213,15 @@ fn say_block(text: &str) {
     text.lines().for_each(say);
 }
 
-fn login() -> Result<u8, Error> {
+fn login(plain_file: bool) -> Result<u8, Error> {
+    let login = Login::open()?;
+    if plain_file {
+        say("Warning: the login will be kept in a readable file. Anyone who can read your files or backups can use it.");
+        say("");
+    } else {
+        // Before asking for the cookie: no point pasting it with nowhere to put it.
+        login.reachable()?;
+    }
     say_block(COOKIE_STEPS);
     say("");
     let typed = if std::io::stdin().is_terminal() {
@@ -228,18 +244,36 @@ fn login() -> Result<u8, Error> {
         )),
         Err(e) => return Err(e),
     }
-    store::save_cookie(&cookie)?;
-    say("Logged in. Now run `bcsync sync`.");
+    let kept = if plain_file {
+        format!("the file {}", login.save_plain(&cookie)?.display())
+    } else {
+        login.save(&cookie)?.to_string()
+    };
+    say(&format!("Logged in. Your login is saved in {kept}."));
+    say("Now run `bcsync sync`.");
+    Ok(0)
+}
+
+fn logout() -> Result<u8, Error> {
+    Login::open()?.logout()?;
+    say("Removed bcsync's copy of your login. This did not log your browser out.");
     Ok(0)
 }
 
 fn status() -> Result<u8, Error> {
-    let login = store::load_cookie().and_then(|cookie| bandcamp::fan_id(&mut Http::new(cookie)?));
+    let saved = Login::open()?;
+    let login = saved
+        .load()
+        .and_then(|cookie| bandcamp::fan_id(&mut Http::new(cookie)?));
     let config = store::Config::load()?;
     say(&match &login {
         Ok(_) => "Login:       works".into(),
         Err(e) => format!("Login:       {e}"),
     });
+    // "Not logged in" is the only usage error here: then nothing is kept anywhere.
+    if !matches!(login, Err(Error::Usage(_))) {
+        say(&format!("Kept in:     {}", saved.location()));
+    }
     let unset = "not chosen yet";
     say(&format!(
         "Folder:      {}",
@@ -360,12 +394,17 @@ fn choices(args: &SyncArgs) -> Result<(PathBuf, &'static Format), Error> {
 }
 
 fn run_sync(args: SyncArgs) -> Result<u8, Error> {
-    // Say "log in first" before asking any questions.
-    store::load_cookie()?;
+    let login = Login::open()?;
+    // Say "log in first" before asking any questions. The first round uses this read.
+    let mut read = Some(match login.load() {
+        Err(Error::Store) if args.watch.is_some() => Err(Error::Store),
+        other => Ok(other?),
+    });
     let (dest, format) = choices(&args)?;
     let mut retry_failed = args.retry_failed;
     let mut round = || {
-        sync::run(&dest, format, std::mem::take(&mut retry_failed))
+        let cookie = read.take().unwrap_or_else(|| login.load())?;
+        sync::run(cookie, &dest, format, std::mem::take(&mut retry_failed))
             .map(|failed| u8::from(failed > 0))
     };
     match args.watch {
@@ -413,13 +452,14 @@ mod tests {
             Err(Error::Blocked),
             Err(Error::Offline),
             Err(Error::DiskFull),
+            Err(Error::Store),
             Err(Error::Item("busy".into())),
             Err(Error::Expired),
         ]
         .into_iter();
         let end = watch(3, &clock, || results.next().unwrap());
         assert_eq!(end, Error::Expired);
-        assert_eq!(*clock.0.borrow(), vec![Duration::from_secs(3 * 3600); 6]);
+        assert_eq!(*clock.0.borrow(), vec![Duration::from_secs(3 * 3600); 7]);
     }
 
     fn sync_args(args: &[&str]) -> Result<SyncArgs, Error> {
