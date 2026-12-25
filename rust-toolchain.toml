@@ -1,0 +1,4 @@
+# A named version, because an installed "stable" can be older than Cargo.toml's rust-version.
+[toolchain]
+channel = "1.99.0"
+components = ["rustfmt", "clippy"]
